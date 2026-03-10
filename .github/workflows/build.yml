@@ -1,0 +1,85 @@
+name: build
+
+on:
+  push:
+    branches:
+      - master
+    tags:
+      - v*
+  pull_request:
+    branches:
+      - master
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: write
+
+jobs:
+  build-rust:
+    strategy:
+      matrix:
+        platform: [ubuntu-latest]
+    runs-on: ${{ matrix.platform }}
+    steps:
+      - uses: actions/checkout@v6.0.2
+        with:
+          fetch-depth: 0  # git-cliff 需要完整历史
+          submodules: recursive
+
+      - name: Install Rust
+        run: rustup toolchain install stable --component llvm-tools-preview
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Install cargo-llvm-cov
+        uses: taiki-e/install-action@cargo-llvm-cov
+
+      - name: Install nextest
+        uses: taiki-e/install-action@nextest
+
+      - name: Check code format
+        run: cargo fmt -- --check
+
+      - name: Check the package for errors
+        run: cargo check --all
+
+      - name: Lint rust sources
+        run: cargo clippy --all-targets --all-features --tests --benches -- -D warnings
+
+      - name: Execute rust tests
+        run: cargo nextest run --all-features --no-tests pass
+
+      # ✅ 修复：使用 taiki-e/install-action 安装 git-cliff
+      - name: Install git-cliff
+        uses: taiki-e/install-action@v2
+        with:
+          tool: git-cliff
+
+      # ✅ 修复：直接运行 git-cliff 命令生成 changelog
+      - name: Generate changelog
+        id: git-cliff
+        if: startsWith(github.ref, 'refs/tags/')
+        run: |
+          git cliff --latest --strip header -o CHANGES.md
+          echo "changelog<<EOF" >> $GITHUB_OUTPUT
+          cat CHANGES.md >> $GITHUB_OUTPUT
+          echo "EOF" >> $GITHUB_OUTPUT
+
+      - name: Build release
+        if: startsWith(github.ref, 'refs/tags/')
+        run: cargo build --release
+
+      - name: Release
+        uses: softprops/action-gh-release@v2
+        if: startsWith(github.ref, 'refs/tags/')
+        with:
+          body_path: CHANGES.md
+          files: |
+            target/release/*
+          draft: false
+          prerelease: false
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
